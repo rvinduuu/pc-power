@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PC power</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png"><link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="PC power">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#f3f4f6" media="(prefers-color-scheme:light)"><meta name="theme-color" content="#121417" media="(prefers-color-scheme:dark)">
+<style>
+:root{color-scheme:light dark;--bg:#f3f4f6;--fg:#16181d;--dim:#5d6470;--btn:#fff;--line:#c5cad3;--go:#157347}
+@media(prefers-color-scheme:dark){:root{--bg:#121417;--fg:#eceef1;--dim:#a0a7b3;--btn:#1f2329;--line:#424955;--go:#3ecf8e}}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-serif;text-align:center}
+main{padding:24px 16px}
+#b{width:210px;height:210px;border-radius:50%;border:3px solid var(--line);background:var(--btn);color:var(--fg);cursor:pointer;
+touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+#b svg{width:84px;height:84px;pointer-events:none}
+#b.on{border-color:var(--go);color:var(--go);transform:scale(.97)}
+#msg{font-size:20px;font-weight:600;min-height:30px;margin:24px 0 8px;font-variant-numeric:tabular-nums}
+#pc{font-size:20px;font-weight:600;margin-bottom:28px}
+#pc i{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:10px;border:2px solid var(--dim)}
+#pc.on i{background:var(--go);border-color:var(--go)}#pc.asleep i{background:#e0a100;border-color:#e0a100}
+p{margin:0;color:var(--dim);font-size:14px}
+[hidden]{display:none!important}
+form{max-width:320px;text-align:left}h1{font-size:22px;margin:0 0 12px}
+label{display:block;margin:12px 0;font-size:14px}
+input:not([type=checkbox]){width:100%;padding:10px;margin-top:4px;font-size:16px;border:1px solid var(--line);border-radius:8px;background:var(--btn);color:var(--fg)}
+.go{width:100%;padding:14px;border:0;border-radius:8px;background:#157347;color:#fff;font:600 16px system-ui,sans-serif;cursor:pointer}
+#err{color:#d92d20;min-height:22px;margin:0 0 8px}
+#out{margin-top:36px;border:0;background:none;color:var(--dim);font:14px system-ui,sans-serif;text-decoration:underline;cursor:pointer;padding:12px}
+</style></head><body>
+<form id="login" hidden><h1>PC power</h1>
+<label>Broker address<input name="host" required autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="abc123.aka.ap-southeast-1.emqxsl.com"></label>
+<label>Username<input name="user" required autocapitalize="off" autocorrect="off" autocomplete="username"></label>
+<label>Password<input name="pass" type="password" required autocomplete="current-password"></label>
+<label><input name="keep" type="checkbox" checked> Stay signed in on this device</label>
+<p id="err" role="alert"></p><button class="go">Connect</button></form>
+<main id="app" hidden>
+<div id="pc"><i></i><span>Checking the PC...</span></div>
+<button id="b" aria-label="Power button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v9M6.3 6.8a8 8 0 1 0 11.4 0"/></svg></button>
+<div id="msg" role="status">Connecting...</div>
+<p id="tip">Tap: turn on or shut down<br>Hold 5 to 10 seconds: force off</p>
+<button id="out">Sign out</button>
+</main><script>
+const b=document.getElementById('b'),msg=document.getElementById('msg');
+let cur=null,quiet=0;
+const $=id=>document.getElementById(id);
+const store={get(){try{return JSON.parse(localStorage.pcpower||'null')}catch(e){return null}},
+  set(v){try{v?localStorage.pcpower=JSON.stringify(v):localStorage.removeItem('pcpower')}catch(e){}}};
+
+// ---- a very small MQTT 3.1.1 client (QoS 0 over a secure WebSocket) ----
+const enc=new TextEncoder(),dec=new TextDecoder();
+const str=s=>{const b=enc.encode(s);return[b.length>>8,b.length&255,...b]};
+const pkt=(type,body)=>{const l=[];let n=body.length;do{l.push(n%128|(n>127?128:0));n=n>>7}while(n);return new Uint8Array([type,...l,...body])};
+let ws=null,ready=false,retry=0,acct=null,status=null,statusAt=0;
+const waiting=new Set();                       // functions that look at each new status
+function connect(){
+  clearTimeout(retry);
+  const a=acct,url=a.host.includes('://')?a.host:'wss://'+a.host+(/:\d+$/.test(a.host)?'':':8084')+'/mqtt';
+  let s,ping=0,buf=new Uint8Array(0),refused=false;
+  try{s=new WebSocket(url,['mqtt'])}catch(e){return signOut('That broker address is not valid')}
+  ws=s;s.binaryType='arraybuffer';
+  const slow=setTimeout(()=>s.close(),10000);
+  s.onopen=()=>s.send(pkt(0x10,[...str('MQTT'),4,0xC2,0,30,...str('pcphone-'+Math.random().toString(36).slice(2,12)),...str(a.user),...str(a.pass)]));
+  s.onmessage=e=>{
+    const m=new Uint8Array(buf.length+e.data.byteLength);m.set(buf);m.set(new Uint8Array(e.data),buf.length);buf=m;
+    for(;;){
+      let n=0,shift=0,i=1,b;
+      do{if(i>=buf.length)return;b=buf[i++];n|=(b&127)<<shift;shift+=7}while(b&128);
+      if(buf.length<i+n)return;
+      const type=buf[0]>>4,body=buf.slice(i,i+n);buf=buf.slice(i+n);
+      if(type==2){
+        clearTimeout(slow);
+        if(body[1]){refused=body[1]==4||body[1]==5;s.close();if(refused)signOut('The broker refused this username or password');return}
+        s.send(pkt(0x82,[0,1,...str('pcpower/status'),0]));ready=true;ping=setInterval(()=>s.send(pkt(0xC0,[])),15000);
+      }else if(type==3){
+        const t=body[0]<<8|body[1];
+        try{status=JSON.parse(dec.decode(body.slice(2+t)));statusAt=Date.now();for(const f of[...waiting])f(status)}catch(e){}
+      }
+    }
+  };
+  s.onclose=()=>{clearTimeout(slow);clearInterval(ping);if(ws!=s)return;ready=false;ws=null;if(!refused&&acct)retry=setTimeout(connect,2000)};
+}
+function signOut(why){
+  acct=null;store.set(null);clearTimeout(retry);const s=ws;ws=null;ready=false;status=null;if(s)s.close();
+  $('app').hidden=true;$('login').hidden=false;$('err').textContent=why||'';
+}
+function signIn(a){acct=a;$('login').hidden=true;$('app').hidden=false;connect()}
+$('login').onsubmit=e=>{
+  e.preventDefault();const f=e.target.elements;
+  const a={host:f.host.value.trim().replace(/^https?:\/\//,'').replace(/\/+$/,''),user:f.user.value.trim(),pass:f.pass.value};
+  // 8883 is the ESP32's port, browsers use 8084
+  a.host=a.host.replace(/:8883$/,'');
+  store.set(f.keep.checked?a:null);f.pass.value='';$('err').textContent='';signIn(a);
+};
+$('out').onclick=()=>signOut();
+
+// ---- the button ----
+const alive=()=>ready&&status&&Date.now()-statusAt<7000;
+// Each command carries the ESP32's own clock, so one that gets stuck is ignored.
+function send(what,id){
+  if(!ready||!ws||ws.readyState!=1)return false;
+  const t=status.t+Math.floor((Date.now()-statusAt)/1000);
+  ws.send(pkt(0x30,[...str('pcpower/cmd'),...enc.encode(what+' '+id+' '+t)]));return true;
+}
+function until(test,ms){return new Promise((ok,no)=>{
+  const f=s=>{if(test(s)){done();ok(s)}},k=setTimeout(()=>{done();no(Error('No answer'))},ms),done=()=>{clearTimeout(k);waiting.delete(f)};waiting.add(f)})}
+const force='Hold 5 to 10 seconds: force off, unsaved work is lost';
+const PC={on:['PC is on','Tap: shut down\n'+force],off:['PC is off','Tap: turn on'],asleep:['PC is asleep','Tap: wake up\n'+force],
+unknown:['PC status unknown','Tap: turn on or shut down\n'+force]};
+function showPc(s){
+  const el=document.getElementById('pc'),v=PC[s]||PC.unknown;
+  if(el.className!=s){el.className=s;el.lastChild.textContent=v[0];document.getElementById('tip').innerText=v[1]}
+}
+const secs=ms=>(ms/1000).toFixed(1)+' s';
+const wait=ms=>new Promise(ok=>setTimeout(ok,ms));
+let queue=Promise.resolve(),latest=null;
+function down(){
+  if(cur)return;
+  const p=cur=latest={id:1+Math.floor(Math.random()*4e9),up:false,lost:false};
+  b.classList.add('on');msg.textContent='Pressing...';quiet=Infinity;
+  // Presses run one after another, so a quick second press is never dropped.
+  queue=queue.then(()=>press(p));
+}
+function up(){if(cur){const p=cur;cur=null;p.up=true;b.classList.remove('on');p.wake&&p.wake()}}
+async function press(p){
+  const say=t=>{if(latest==p)msg.textContent=t};
+  const mine=s=>s.id==p.id;
+  let beat=0;
+  const show=s=>{if(mine(s)&&s.pressed&&!p.up)say('Holding '+secs(s.held));if(mine(s)&&!s.pressed&&!p.up){p.lost=true;p.wake&&p.wake()}};
+  try{
+    if(!alive())throw Error('Not connected, button not pressed');
+    const started=until(mine,4000);started.catch(()=>{});
+    if(!send('down',p.id))throw Error('Not connected, button not pressed');
+    waiting.add(show);
+    beat=setInterval(()=>{if(!p.up)send('hold',p.id)},400);
+    if(!p.up)await Promise.race([new Promise(ok=>p.wake=ok),started.then(()=>new Promise(()=>{}))]);
+    clearInterval(beat);
+    if(!p.lost)send('up',p.id);
+    await started;
+    const s=status&&mine(status)&&!status.pressed?status:await until(s=>mine(s)&&!s.pressed,5000);
+    say((p.lost?'Released by the ESP32 after ':'Held for ')+secs(s.held));
+  }catch(e){say(e.message=='No answer'?'No answer from the ESP32':e.message)}
+  clearInterval(beat);waiting.delete(show);
+  if(latest==p)quiet=Date.now()+6000;
+}
+b.addEventListener('pointerdown',e=>{if(e.button)return;try{b.setPointerCapture(e.pointerId)}catch(x){}down()});
+for(const n of['pointerup','pointercancel','lostpointercapture'])b.addEventListener(n,up);
+b.addEventListener('contextmenu',e=>e.preventDefault());
+b.addEventListener('keydown',e=>{if(e.key==' '||e.key=='Enter'){e.preventDefault();if(!e.repeat)down()}});
+b.addEventListener('keyup',e=>{if(e.key==' '||e.key=='Enter')up()});
+addEventListener('blur',up);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)up()});
+setInterval(()=>{
+  if(!acct)return;
+  const ok=alive();showPc(ok?status.pc:'unknown');
+  if(cur||Date.now()<quiet)return;
+  msg.textContent=ok?(status.pressed?'Held by someone else':'Ready'):!ready?'Connecting...':'ESP32 is offline';
+},300);
+// Phones freeze the connection in the background, so start a new one on return.
+function wake(){
+  if(!acct||document.hidden||(ready&&Date.now()-statusAt<4000))return;
+  const old=ws;ws=null;ready=false;if(old)old.close();
+  quiet=0;connect();
+}
+document.addEventListener('visibilitychange',wake);addEventListener('online',wake);addEventListener('pageshow',e=>{if(e.persisted)wake()});
+// A setup link can fill in everything but the password: #host=...&user=...
+const setup=new URLSearchParams(location.hash.slice(1));
+for(const k of['host','user'])if(setup.get(k))$('login').elements[k].value=setup.get(k);
+const saved=store.get();saved?signIn(saved):signOut();
+</script></body></html>
