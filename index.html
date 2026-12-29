@@ -35,7 +35,7 @@ input:not([type=checkbox]){width:100%;padding:10px;margin-top:4px;font-size:16px
 <label>Username<input name="user" required autocapitalize="off" autocorrect="off" autocomplete="username"></label>
 <label>Password<input name="pass" type="password" required autocomplete="current-password"></label>
 <label><input name="keep" type="checkbox" checked> Stay signed in on this device</label>
-<p id="err" role="alert"></p><button class="go">Connect</button></form>
+<p id="err" role="alert"></p><button class="go">Connect</button><p id="saved" hidden style="margin-top:14px">✓ Saved on this device, opens on any network</p></form>
 <main id="app" hidden>
 <div id="pc"><i></i><span>Checking the PC...</span></div>
 <button id="b" aria-label="Power button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v9M6.3 6.8a8 8 0 1 0 11.4 0"/></svg></button>
@@ -169,4 +169,6 @@ document.addEventListener('visibilitychange',wake);addEventListener('online',wak
 const setup=new URLSearchParams(location.hash.slice(1));
 for(const k of['host','user'])if(setup.get(k))$('login').elements[k].value=setup.get(k);
 const saved=store.get();saved?signIn(saved):signOut();
+// Says so on the sign-in page once this phone can open the page without the website.
+if('serviceWorker'in navigator&&location.protocol!='file:')navigator.serviceWorker.register('sw.js').then(()=>navigator.serviceWorker.ready).then(()=>{$('saved').hidden=false}).catch(()=>{});
 </script></body></html>
